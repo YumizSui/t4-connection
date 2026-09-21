@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 source "$(cd "$(dirname "$0")/../lib" && pwd)/common.sh"
-usage() { printf '%s\n' 'Usage: t4-start [--dry-run] [--open-browser|--no-open-browser] [hours:1-24] [code-server|sshd|both]' 'Defaults: T4_START_HOURS (20), T4_START_SERVICE (both), T4_OPEN_BROWSER (true). Explicit arguments override config; code-server forwarding uses T4_LOCAL_PORT.'; }
+usage() { printf '%s\n' 'Usage: t4-start [--via host] [--no-forward] [--dry-run] [--open-browser|--no-open-browser] [hours:1-24] [code-server|sshd|both]' '       t4-start --via host --status|--log|--attach' 'Defaults: T4_START_HOURS (20), T4_START_SERVICE (both), T4_OPEN_BROWSER (true). Explicit arguments override config; code-server forwarding uses T4_LOCAL_PORT.'; }
 dry=false
+via=
+forward=true
+action=start
 open_browser=${T4_OPEN_BROWSER:-true}
 positionals=()
-for arg in "$@"; do
+while [[ $# -gt 0 ]]; do
+    arg=$1; shift
     case $arg in
+        --via) [[ $# -gt 0 && -z $via && -n $1 ]] || { usage >&2; exit 2; }; via=$1; shift ;;
+        --no-forward) forward=false ;;
+        --status|--log|--attach) [[ $action == start ]] || { usage >&2; exit 2; }; action=${arg#--} ;;
         --help|-h) usage; exit 0 ;;
         --dry-run) dry=true ;;
         --open-browser) open_browser=true ;;
@@ -20,6 +27,13 @@ hours=${1:-${T4_START_HOURS:-20}}
 service=${2:-${T4_START_SERVICE:-both}}
 [[ $# -le 2 && $hours =~ ^([1-9]|1[0-9]|2[0-4])$ ]] || { usage >&2; exit 2; }
 [[ $service == code-server || $service == sshd || $service == both ]] || { usage >&2; exit 2; }
+if [[ -n $via ]]; then
+    [[ $via =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$ ]] || fail 'Invalid launch host; use an SSH alias.'
+    [[ $action == start || ${#positionals[@]} == 0 ]] || fail 'Inspection commands do not accept hours or service.'
+    source "$(cd "$(dirname "$0")/../lib" && pwd)/start-via.sh"
+    exit $?
+fi
+[[ $action == start && $forward == true ]] || fail '--no-forward, --status, --log and --attach require --via.'
 remote="exec bash -lc 'cd \"\$HOME\" && exec iqrsh -l h_rt=$hours:00:00 -cwd -pty y /usr/bin/env SHELL=/bin/bash /bin/bash -l .local/share/t4-connection/remote/start-session $service'"
 args=(ssh -tt -o ControlPersist=no -o ConnectionAttempts=1 "$T4_LOGIN" "$remote")
 if "$dry"; then

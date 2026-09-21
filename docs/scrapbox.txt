@@ -6,11 +6,11 @@ GitHubリポジトリ : https://github.com/YumizSui/t4-connection
 TSUBAME4の計算ノードへ、VS Code・Cursor・ブラウザ・SSHで接続するためのスクリプト集
 
 [*** 何ができるか]
- PC上のVS Code / Cursorから、計算ノードへRemote SSHで接続できる。code-serverやVS Code Remote Tunnelsは不要。
+ PC上のVS Code / Cursorから、計算ノードへRemote SSHで接続できる。この接続にはVS Code Remote Tunnelsもcode-serverも必要ない。
  エディターの画面はPC側、リモートサーバー・ターミナル・プログラムの実行は確保した計算ノード側。ログインノードはSSHの中継だけに使う。
  SSH Targetsの t4-compute を選ぶだけで、その時点の計算ノードへ接続できる。
  ローカルのAIエージェントも ssh t4-compute 経由で計算ノードへ接続し、ファイルの編集・プログラムの実行・結果の確認ができる。AIエージェントはPC側で動かし、計算処理を確保済みの計算ノードで実行できる。
- ブラウザから使いたい場合は、従来どおりcode-serverも起動できる。
+ code-serverでブラウザからも計算ノードを使える。既定ではsshdと一緒に起動する。
 
 [https://scrapbox.io/files/6aacd589b4cccb6ce7c4109e.png]
  Cursorで t4-compute に接続した画面。
@@ -36,7 +36,7 @@ TSUBAME4の計算ノードへ、VS Code・Cursor・ブラウザ・SSHで接続�
 code:bash
  t4-start
 
- 引数なしの既定は20時間・sshdのみ。起動用ターミナルを開いたままにする。終了はCtrl-C。
+ 引数なしの既定は20時間・sshdとcode-serverの両方。起動用ターミナルを開いたままにする。終了はCtrl-C。
  VS Code / CursorのRemote SSHで t4-compute を選び、作業ディレクトリを開く。
  同じTSUBAMEアカウントなら、起動したPCとは別のPCからも接続できる。
 
@@ -44,7 +44,7 @@ code:bash
  起動用PCの ~/.config/t4-connection/config に設定する。
 code:bash
  T4_START_HOURS=20
- T4_START_SERVICE=sshd
+ T4_START_SERVICE=both
 
  T4_START_SERVICEは sshd / code-server / both から選ぶ。
  コマンドの引数を指定した項目は、設定ファイルより優先される。
@@ -57,6 +57,17 @@ code:bash
  上から、1時間・設定済みサービス、1時間・両方、1時間・code-serverのみ、投入せず設定を確認。
  設定変更は次回の起動に適用される。既に動いている割当は変更しない。
 
+[*** 別ホストから起動する]
+ 常時稼働するホストを指定すると、手元の接続が切れてもジョブを維持できる。起動ホストには本ツールとtmuxを導入し、単独で同じTSUBAMEアカウントへSSH接続できるようにする。
+code:bash
+ t4-start --via launch-host 20 both
+ t4-start --via launch-host --status
+ t4-start --via launch-host --log
+
+ 準備完了後に手元で転送・ブラウザ起動を行う。--no-forwardなら起動依頼後すぐ戻る。
+ 手元のCtrl-Cは転送だけを止め、ジョブ終了時には起動ホストのtmuxセッションも終了する。再接続はt4-forward / t4-shell。
+ --attachで起動画面を開ける。切り離しはCtrl-b → d、その画面内のCtrl-Cはジョブを停止する。
+
 [*** 計算ノードが変わった場合]
  t4-computeは接続のたびにTSUBAME側のsshd状態ファイルからノード名とポートを取得する。
  別PCでt4-startしても、接続側でSSH設定を書き換える必要はない。
@@ -68,7 +79,8 @@ code:bash
  t4-shell
 
  SSHで計算ノードのシェルに入る。
- code-serverを起動する場合は t4-start 1 code-server または t4-start 1 both を使う。起動用PCでは転送も自動で始まる。
+ code-server起動時は、起動用PCへの転送とHTTP応答を確認してから http://localhost:8890 をブラウザで自動表示する。code-serverだけなら t4-start 1 code-server を使う。
+ 自動表示を止める場合は t4-start --no-open-browser または設定ファイルに T4_OPEN_BROWSER=false を指定する。
  別PCからブラウザで接続するときは次を実行する。
 code:bash
  t4-forward
@@ -91,7 +103,7 @@ code:bash
  既存sshdのホスト鍵はT4_SSHD_DIRで引き継げる。転送用SSHは既存の共有接続と分離される。
 
 [*** 停止と復旧]
- 起動用ターミナルでCtrl-Cするとサーバーを終了する。
+ --viaなしの通常起動では、起動用ターミナルでCtrl-Cするとサーバーを終了する。
  強制終了でロックが残った場合は、ownerのジョブIDとPIDが停止済みか確認してから片付ける。
  他のジョブや共有SSH masterを停止しない。
 
@@ -100,4 +112,5 @@ code:bash
  起動・接続・既存割当の再利用判断をまとめている。初回導入・更新はreferences/installation.mdを参照。
 
 [*** 更新履歴]
+ 2026/9/21: --viaで別ホストから起動し、手元の切断後もジョブを維持できるようにした。
  2026/9/18: VS Code / Cursorから計算ノードへRemote SSHで接続できるようにした。接続先は割当の変更に追従し、t4-startの起動時間とサービスは設定ファイルで変更できる。

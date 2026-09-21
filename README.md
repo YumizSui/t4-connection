@@ -120,6 +120,20 @@ sshdの初回接続時には、起動ログに表示されたホスト鍵fingerp
 サーバー自身の待受開始ログを確認してから状態ファイルを公開します。起動確認の待ち時間は既定30秒、`T4_STARTUP_TIMEOUT`（1–300秒）で変更できます。起動ログは同じディレクトリの `<service>.log` に保存し、起動試行ごとに更新します。
 サービスごとに同時起動は1つです。状態ファイルは接続先の案内であり、接続成功による稼働確認とは別です。
 
+## 別ホストから起動する
+
+常時稼働するホストを指定すると、手元の接続が切れてもジョブを維持できます。起動ホストには本ツールとtmuxを導入し、単独で同じTSUBAMEアカウントへSSH接続できるようにしてください。
+
+```bash
+t4-start --via launch-host 20 both
+t4-start --via launch-host --status  # 状態確認
+t4-start --via launch-host --log     # 起動ログ
+```
+
+準備完了後に手元で転送・ブラウザ起動を行います。`--no-forward` なら起動依頼後すぐ戻ります。手元のCtrl-Cは転送だけを止め、ジョブ終了時には起動ホストのtmuxセッションも終了します。再接続は `t4-forward` / `t4-shell` を使います。
+
+`--attach` で起動画面を開けます。切り離しは `Ctrl-b` → `d`、その画面内のCtrl-Cはジョブを停止します。
+
 ## VS Code / CursorからRemote SSHで接続
 
 PCで `local/install` を実行すると、`~/.ssh/config` に `Host t4-compute` を登録します。VS Code / CursorのRemote SSHで `t4-compute` を選んでください。SSH Targetsにも同じ名前で表示されます。GUIはPCで、エディタのサーバーやターミナルは割当済み計算ノードで動きます。ログインノードはSSHの踏み台としてのみ使います。code-serverやRemote Tunnelsは不要です。
