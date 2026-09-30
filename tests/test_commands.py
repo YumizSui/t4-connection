@@ -365,6 +365,68 @@ exec sleep 30''')
                 self.assertTrue(lock.exists())
                 self.assertFalse((lock/'recovery').exists())
 
+    def test_unknown_owner_recovery_checks_allocations_in_both_queues(self):
+        table = 'job-ID prior name user state\n'
+        current = table + '123 0.5 session user r\n'
+        self.mock('iqstat', 'printf "%s" "$IQ_LIST"; exit "${IQ_EXIT:-0}"')
+        self.mock('qstat', 'printf "%s" "$Q_LIST"; exit "${Q_EXIT:-0}"')
+        self.mock('sleep', ':')
+        self.env['JOB_ID'] = '123'
+        scenarios = [
+            ('sole_interactive', current, '', '0', '0', True),
+            ('sole_normal', '', current, '0', '0', True),
+            ('queued', current, table + '456 0.5 other user Eqw\n789 0.5 held user hqw\n', '0', '0', True),
+            ('other_interactive', current + '456 0.5 other user r\n', '', '0', '0', False),
+            ('other_normal', current, table + '456 0.5 other user r\n', '0', '0', False),
+            ('suspended', current, table + '456 0.5 other user s\n', '0', '0', False),
+            ('deleting', current, table + '456 0.5 other user dr\n', '0', '0', False),
+            ('transferring', current, table + '456 0.5 other user t\n', '0', '0', False),
+            ('unknown_state', current, table + '456 0.5 other user unknown\n', '0', '0', False),
+            ('current_absent', '', '', '0', '0', False),
+            ('iq_failed', current, '', '1', '0', False),
+            ('q_failed', current, '', '0', '1', False),
+            ('invalid_output', current, 'connection failed', '0', '0', False),
+        ]
+        for owner in [None, '', 'broken owner\n']:
+            for name, iq, q, iq_exit, q_exit, recover in scenarios:
+                with self.subTest(owner=owner, scenario=name):
+                    state_dir = self.home / (str(owner is None) + str(len(owner or '')) + name)
+                    lock = state_dir/'code-server.lock'
+                    lock.mkdir(parents=True)
+                    if owner is not None:
+                        (lock/'owner').write_text(owner)
+                    endpoint = state_dir/'code-server'
+                    endpoint.write_text('r4n11 8890 user\n')
+                    self.env.update(IQ_LIST=iq, Q_LIST=q, IQ_EXIT=iq_exit, Q_EXIT=q_exit)
+                    result = subprocess.run(['bash', '-c',
+                        'source "$1/lib/common.sh"; state_dir=$2; service=code-server; '
+                        'lock=$state_dir/code-server.lock; acquire_service_lock',
+                        'test', str(ROOT), str(state_dir)], env=self.env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, recover, result.stderr)
+                    self.assertEqual(endpoint.exists(), not recover)
+                    self.assertFalse((lock/'recovery').exists())
+                    self.assertEqual(list(state_dir.glob('code-server.stale.*')), [])
+                    if recover:
+                        self.assertEqual(list(lock.iterdir()), [])
+                    elif owner is not None:
+                        self.assertEqual((lock/'owner').read_text(), owner)
+
+    def test_owner_appearing_during_recovery_is_preserved(self):
+        self.env['JOB_ID'] = '123'
+        lock = self.home/'sshd.lock'
+        lock.mkdir()
+        self.mock('iqstat', 'printf "r3n11 123 999\\n" > "$HOME/sshd.lock/owner"; '
+                  'printf "job-ID prior name user state\\n123 0.5 session user r\\n"')
+        self.mock('qstat', ':')
+        self.mock('sleep', ':')
+        result = subprocess.run(['bash', '-c',
+            'source "$1/lib/common.sh"; state_dir=$HOME; service=sshd; '
+            'lock=$HOME/sshd.lock; acquire_service_lock', 'test', str(ROOT)],
+            env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('owner appeared', result.stderr)
+        self.assertEqual((lock/'owner').read_text(), 'r3n11 123 999\n')
+
     def test_concurrent_recovery_has_one_winner(self):
         self.env['JOB_ID'] = '123'
         lock = self.home/'sshd.lock'

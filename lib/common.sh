@@ -32,17 +32,20 @@ read_state() {
 }
 isolated=(-S none -o ControlMaster=no -o ControlPersist=no -o ExitOnForwardFailure=yes)
 # Accept only the scheduler's table format, never error text as an empty queue.
-scheduler_job_ids() {
+scheduler_jobs() {
     local listing
     listing=$(LC_ALL=C "$1" -u "$(id -un)" 2>&1) || return 1
     printf '%s\n' "$listing" | awk '
         NF == 0 { next }
         $1 == "job-ID" { header=1; next }
         /^[-[:space:]]+$/ { next }
-        header && $1 ~ /^[0-9]+$/ && NF >= 5 { print $1; next }
+        header && $1 ~ /^[0-9]+$/ && NF >= 5 { print $1, $5; next }
         { bad=1 }
         END { if (bad) exit 1 }
     '
+}
+scheduler_job_ids() {
+    scheduler_jobs "$1" | awk '{print $1}'
 }
 # Recovery is serialized inside the old lock; staging is removed after recovery.
 acquire_service_lock() (
@@ -54,20 +57,41 @@ acquire_service_lock() (
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    owner=$(cat "$lock/owner") || fail "Cannot read lock owner: $lock. See README recovery instructions."
-    [[ $owner != *$'\n'* ]] || fail "Invalid lock owner: $lock."
-    read -r old_node old_job old_pid extra <<< "$owner"
-    [[ $old_node =~ ^r[0-9]+n[0-9]+$ && $old_job =~ ^[0-9]+$ && $old_pid =~ ^[0-9]+$ && -z $extra ]] || fail "Invalid lock owner: $lock."
-    [[ $old_job != "$JOB_ID" ]] || fail "Service locked: $lock (current job $old_job)."
-    iq_jobs=$(scheduler_job_ids iqstat) || fail 'iqstat failed or returned unexpected output; retaining lock.'
-    sleep 1
-    jobs=$(scheduler_job_ids qstat) || fail 'qstat failed or returned unexpected output; retaining lock.'
-    jobs=$(printf '%s\n%s\n' "$iq_jobs" "$jobs")
-    if printf '%s\n' "$jobs" | grep -Fxq "$old_job"; then
-        fail "Service locked: $lock (job $old_job still exists on scheduler)."
+    owner_present=false
+    owner=
+    if [[ -e $lock/owner || -L $lock/owner ]]; then
+        owner_present=true
+        owner=$(cat "$lock/owner") || fail "Cannot read lock owner: $lock."
     fi
-    printf '%s\n' "$jobs" | grep -Fxq "$JOB_ID" || fail "Current job $JOB_ID is not visible on scheduler; retaining lock."
-    [[ $(cat "$lock/owner") == "$owner" ]] || fail 'Lock owner changed during recovery; retaining lock.'
+    valid_owner=false
+    read -r old_node old_job old_pid extra <<< "$owner"
+    if [[ $owner != *$'\n'* && $old_node =~ ^r[0-9]+n[0-9]+$ && $old_job =~ ^[0-9]+$ && $old_pid =~ ^[0-9]+$ && -z $extra ]]; then
+        valid_owner=true
+        [[ $old_job != "$JOB_ID" ]] || fail "Service locked: $lock (current job $old_job)."
+    fi
+    iq_jobs=$(scheduler_jobs iqstat) || fail 'iqstat failed or returned unexpected output; retaining lock.'
+    sleep 1
+    jobs=$(scheduler_jobs qstat) || fail 'qstat failed or returned unexpected output; retaining lock.'
+    jobs=$(printf '%s\n%s\n' "$iq_jobs" "$jobs")
+    printf '%s\n' "$jobs" | awk '{print $1}' | grep -Fxq "$JOB_ID" || fail "Current job $JOB_ID is not visible on scheduler; retaining lock."
+    if "$valid_owner"; then
+        if printf '%s\n' "$jobs" | awk '{print $1}' | grep -Fxq "$old_job"; then
+            fail "Service locked: $lock (job $old_job still exists on scheduler)."
+        fi
+        reason="finished job $old_job"
+    else
+        # Queued/held/error jobs have no allocation. Treat all other states as
+        # potentially live, including suspended, transferring and deleting jobs.
+        other_jobs=$(printf '%s\n' "$jobs" | awk -v current="$JOB_ID" '
+            NF && $1 != current && $2 != "qw" && $2 != "hqw" && $2 != "Eqw" {print $1}')
+        [[ -z $other_jobs ]] || fail "Service locked: $lock (unknown owner and other allocated jobs may exist)."
+        reason='unknown owner; no other allocated jobs'
+    fi
+    if "$owner_present"; then
+        [[ -e $lock/owner && $(cat "$lock/owner") == "$owner" ]] || fail 'Lock owner changed during recovery; retaining lock.'
+    else
+        [[ ! -e $lock/owner && ! -L $lock/owner ]] || fail 'Lock owner appeared during recovery; retaining lock.'
+    fi
     archive=$(mktemp -d "$state_dir/$service.stale.XXXXXXXX")
     # Move the endpoint before making the lock path available to a new starter.
     if [[ -e $state_dir/$service ]]; then mv "$state_dir/$service" "$archive/endpoint"; fi
@@ -75,7 +99,7 @@ acquire_service_lock() (
     recovery=$archive/lock/recovery
     rm -f "$archive/endpoint" "$archive/lock/owner" "$archive/lock/endpoint"
     rmdir "$recovery" "$archive/lock" "$archive"
-    printf 'Removed stale %s lock for finished job %s.\n' "$service" "$old_job" >&2
+    printf 'Removed stale %s lock (%s).\n' "$service" "$reason" >&2
     mkdir "$lock" 2>/dev/null || fail "Service locked: $lock (another starter acquired it)."
 )
 # Lock each service across nodes; retain a stale lock after an uncatchable kill.
