@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+source "$(cd "$(dirname "$0")/../lib" && pwd)/common.sh"
+[[ $# == 0 ]] || fail 'Usage: stop-interactive'
+jobs=$(scheduler_job_ids iqstat) || fail 'iqstat failed or returned unexpected output; not restarting.'
+if [[ -z $jobs ]]; then exit 0; fi
+ids=()
+while IFS= read -r job; do ids+=("$job"); done <<< "$jobs"
+printf 'Stopping interactive-queue jobs: %s\n' "${ids[*]}" >&2
+sleep 1
+iqdel "${ids[@]}" || fail 'iqdel failed; not restarting.'
+# Do not submit a replacement until the queue is empty; never delete new arrivals.
+for ((attempt=0; attempt<60; attempt++)); do
+    sleep 1
+    remaining=$(scheduler_job_ids iqstat) || fail 'iqstat failed while waiting; not restarting.'
+    if [[ -z $remaining ]]; then
+        sleep 1
+        exit 0
+    fi
+done
+fail 'Interactive jobs remain after 60 seconds; not restarting.'

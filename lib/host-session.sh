@@ -8,9 +8,16 @@ session=t4-start
 umask 077
 case ${1:-} in
     start)
-        [[ $# == 3 && $2 =~ ^([1-9]|1[0-9]|2[0-4])$ ]] || exit 2
+        [[ ( $# == 3 || ( $# == 4 && $4 == --force ) ) && $2 =~ ^([1-9]|1[0-9]|2[0-4])$ ]] || exit 2
         case $3 in sshd|code-server|both) ;; *) exit 2 ;; esac
         command -v tmux >/dev/null
+        if [[ ${4:-} == --force ]]; then
+            bash "$root/lib/stop-interactive.sh" >&2
+            # Only replace our launcher after scheduler-confirmed termination.
+            if tmux -L "$socket" has-session -t "$session" 2>/dev/null; then
+                tmux -L "$socket" kill-session -t "$session"
+            fi
+        fi
         mkdir -p "$state"
         run=$(mktemp -d "$state/run.XXXXXXXX")
         : > "$run/log"

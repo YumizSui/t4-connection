@@ -23,6 +23,9 @@ class StartVia(unittest.TestCase):
         self.mock('ssh', r'''
 printf '%s\n' "$*" >> "$HOME/ssh.log"
 case "$*" in
+  *'bash -s -- '*)
+    printf '%s' "${REUSE_RESPONSE:-}"
+    exit "${REUSE_EXIT:-3}" ;;
   *'host-session.sh" start '*)
     if [[ ${LAUNCH_FAIL:-0} == 1 ]]; then echo duplicate >&2; exit 1; fi
     touch "$HOME/remote-running"; echo run.abcdefgh ;;
@@ -134,6 +137,79 @@ esac
         self.assertIn('Host t4-compute', (self.home / '.ssh/config').read_text())
         self.assertFalse((self.home / 'forward').exists())
         self.assertTrue((self.home / 'remote-running').exists())
+
+    def test_existing_allocation_never_contacts_launch_host(self):
+        self.env.update(REUSE_RESPONSE='T4_ALLOCATION_EXISTS', REUSE_EXIT='0')
+        for args in ((), ('--via', 'host'), ('--via', 'host', '--no-forward')):
+            result = self.run_cmd(*args)
+            self.assertEqual(result.returncode, 0 if '--no-forward' in args else 1)
+        log = (self.home / 'ssh.log').read_text()
+        self.assertNotIn('host-session.sh', log)
+        self.assertNotIn('iqrsh', log)
+        self.assertFalse((self.home / 'remote-running').exists())
+
+    def test_reuse_query_failure_and_invalid_response_never_launch(self):
+        for response, status in (('', '1'), ('invalid', '0'),
+                                 ('T4_READY code-server r3n11 8897 123', '0'),
+                                 ('T4_READY code-server r3n11 8897 123\nT4_READY sshd r3n11 12345 999', '0')):
+            self.env.update(REUSE_RESPONSE=response, REUSE_EXIT=status)
+            for args in ((), ('--via', 'host')):
+                self.assertNotEqual(self.run_cmd(*args).returncode, 0)
+        self.assertNotIn('host-session.sh', (self.home / 'ssh.log').read_text())
+
+    def test_reuse_both_without_forward_never_contacts_launch_host(self):
+        self.env.update(REUSE_RESPONSE='T4_READY code-server r3n11 8897 123\nT4_READY sshd r3n11 12345 123',
+                        REUSE_EXIT='0')
+        result = self.run_cmd('--via', 'host', '--no-forward')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Host t4-compute', (self.home / '.ssh/config').read_text())
+        log = (self.home / 'ssh.log').read_text()
+        self.assertNotIn('host-session.sh', log)
+        self.assertFalse((self.home / 'forward').exists())
+
+    def test_reuse_sshd_direct_and_via_updates_config_without_launch(self):
+        self.env.update(REUSE_RESPONSE='T4_READY sshd r3n11 12345 123', REUSE_EXIT='0')
+        for args in (('1', 'sshd'), ('--via', 'host', '1', 'sshd')):
+            result = self.run_cmd(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('Job 123', result.stdout)
+        self.assertIn('Host t4-compute', (self.home / '.ssh/config').read_text())
+        log = (self.home / 'ssh.log').read_text()
+        self.assertNotIn('host-session.sh', log)
+        self.assertNotIn('iqrsh', log)
+
+    def test_reused_service_forwarding_direct_and_via(self):
+        self.env.update(REUSE_RESPONSE='T4_READY code-server r3n11 8897 123', REUSE_EXIT='0',
+                        T4_OPEN_BROWSER='true')
+        for args in (('1', 'code-server'), ('--via', 'host', '1', 'code-server')):
+            with self.subTest(args=args), tempfile.TemporaryFile(mode='w+') as output:
+                browser = self.home / 'browser'
+                if browser.exists(): browser.unlink()
+                proc = subprocess.Popen([str(ROOT / 'local/t4-start'), *args], env=self.env,
+                                        stdout=output, stderr=output)
+                try:
+                    for _ in range(100):
+                        if browser.exists(): break
+                        time.sleep(.05)
+                    self.assertTrue(browser.exists())
+                    log = (self.home / 'ssh.log').read_text()
+                    self.assertIn('127.0.0.1:8890:r3n11:8897', log)
+                    self.assertNotIn('host-session.sh', log)
+                    self.assertNotIn('iqrsh', log)
+                    proc.send_signal(signal.SIGINT)
+                    proc.wait(timeout=5)
+                    pid = int((self.home / 'forward').read_text())
+                    with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate(); proc.wait(timeout=5)
+
+    def test_force_skips_reuse_and_inspection_does_not_query_scheduler(self):
+        result = self.run_cmd('--via', 'host', '--force', '--no-forward')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for action in ('--status', '--log', '--attach'):
+            self.assertEqual(self.run_cmd('--via', 'host', action).returncode, 0)
+        self.assertNotIn('bash -s --', (self.home / 'ssh.log').read_text())
 
 
 if __name__ == '__main__':

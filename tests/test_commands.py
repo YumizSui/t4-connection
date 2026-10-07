@@ -33,6 +33,8 @@ fi''')
 
     def mock(self, name, text):
         path = self.bin/name
+        if name == 'ssh':
+            text = 'if [[ $* == *"bash -s -- "* ]]; then exit 3; fi\n' + text
         path.write_text('#!/bin/bash\n'+text+'\n')
         path.chmod(0o755)
 
