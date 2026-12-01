@@ -23,6 +23,7 @@ class Commands(unittest.TestCase):
         self.mock('curl', 'printf 302')
         self.mock('open', 'printf "%s\\n" "$*" >> "$HOME/browser.log"')
         self.mock('xdg-open', 'printf "%s\\n" "$*" >> "$HOME/browser.log"')
+        self.mock('flock', f'''exec "{sys.executable}" -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' ''')
         self.mock('ssh', '''if [[ $1 == -G ]]; then echo 'user testuser'; exit; fi
 if [[ $* == *'cat .local/state'* ]]; then
 printf '%s\\n' "${TEST_STATE:-r3n11 12345 testuser}"
@@ -352,6 +353,7 @@ exec sleep 30''')
 
     def test_invalid_or_incomplete_lock_owner_is_preserved(self):
         self.env['JOB_ID'] = '123'
+        self.mock('sleep', ':')
         lock = self.home/'sshd.lock'
         lock.mkdir()
         for owner in [None, '', 'r4n11 bad 999\n', 'r4n11 456 999\nextra',
@@ -429,6 +431,21 @@ exec sleep 30''')
         self.assertIn('owner appeared', result.stderr)
         self.assertEqual((lock/'owner').read_text(), 'r3n11 123 999\n')
 
+    def test_concurrent_recovery_queries_are_serial_and_spaced(self):
+        self.mock('date', 'echo 1000')
+        self.mock('sleep', 'echo "sleep $*" >> "$HOME/queries"')
+        self.mock('iqstat', 'echo iqstat >> "$HOME/queries"')
+        self.mock('qstat', 'echo qstat >> "$HOME/queries"')
+        result = subprocess.run(['bash', '-c',
+            'source "$1/lib/common.sh"; state_dir=$HOME; '
+            'recovery_scheduler_snapshot & first=$!; '
+            'recovery_scheduler_snapshot & second=$!; '
+            'wait "$first"; wait "$second"', 'test', str(ROOT)],
+            env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home/'queries').read_text().splitlines(),
+                         ['iqstat', 'qstat', 'sleep 61', 'iqstat', 'qstat'])
+
     def test_concurrent_recovery_has_one_winner(self):
         self.env['JOB_ID'] = '123'
         lock = self.home/'sshd.lock'
@@ -437,6 +454,7 @@ exec sleep 30''')
         self.mock('iqstat', 'touch "$HOME/query-started"; sleep 0.3; '
                   'printf "job-ID prior name user state\\n123 0.5 session user r\\n"')
         self.mock('qstat', ':')
+        self.mock('sleep', 'if [[ $1 == 0.3 ]]; then /bin/sleep "$1"; fi')
         args = ['bash', '-c', 'source "$1/lib/common.sh"; state_dir=$HOME; '
                 'service=sshd; lock=$HOME/sshd.lock; acquire_service_lock', 'test', str(ROOT)]
         first = subprocess.Popen(args, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

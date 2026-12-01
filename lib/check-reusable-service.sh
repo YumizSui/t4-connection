@@ -24,7 +24,6 @@ listing() {
     '
 }
 iq=$(listing iqstat) || fail 'iqstat failed or returned unexpected output'
-sleep 1
 q=$(listing qstat) || fail 'qstat failed or returned unexpected output'
 jobs=$(printf '%s\n%s\n' "$iq" "$q")
 state=$HOME/.local/state/t4-connection

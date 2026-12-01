@@ -47,6 +47,29 @@ scheduler_jobs() {
 scheduler_job_ids() {
     scheduler_jobs "$1" | awk '{print $1}'
 }
+# Both services can recover at once. Serialize their scheduler requests and
+# keep a minute between recovery checks, even when either scheduler call fails.
+recovery_scheduler_snapshot() (
+    local query_lock=$state_dir/recovery-scheduler.lock last_query now wait_seconds
+    local iq_jobs jobs
+    exec 9>>"$query_lock" || fail 'Cannot open scheduler recovery lock.'
+    flock -x -w 65 9 || fail 'Cannot acquire scheduler recovery lock.'
+    read -r last_query < "$query_lock" || last_query=
+    now=$(date +%s) || fail 'Cannot read current time for scheduler recovery.'
+    if [[ $last_query =~ ^[1-9][0-9]{0,11}$ ]]; then
+        # Round up because date has only second precision.
+        wait_seconds=$(( 61 - (now - last_query) ))
+        (( wait_seconds <= 61 )) || wait_seconds=61
+        if (( wait_seconds > 0 )); then
+            sleep "$wait_seconds" || fail 'Scheduler recovery wait interrupted.'
+        fi
+    fi
+    date +%s > "$query_lock" || fail 'Cannot record scheduler recovery check.'
+    trap 'date +%s > "$query_lock"' EXIT
+    iq_jobs=$(scheduler_jobs iqstat) || fail 'iqstat failed; retaining recovery lock.'
+    jobs=$(scheduler_jobs qstat) || fail 'qstat failed; retaining recovery lock.'
+    printf '%s\n%s\n' "$iq_jobs" "$jobs"
+)
 # Recovery is serialized inside the old lock; staging is removed after recovery.
 acquire_service_lock() (
     if mkdir "$lock" 2>/dev/null; then exit 0; fi
@@ -69,10 +92,7 @@ acquire_service_lock() (
         valid_owner=true
         [[ $old_job != "$JOB_ID" ]] || fail "Service locked: $lock (current job $old_job)."
     fi
-    iq_jobs=$(scheduler_jobs iqstat) || fail 'iqstat failed or returned unexpected output; retaining lock.'
-    sleep 1
-    jobs=$(scheduler_jobs qstat) || fail 'qstat failed or returned unexpected output; retaining lock.'
-    jobs=$(printf '%s\n%s\n' "$iq_jobs" "$jobs")
+    jobs=$(recovery_scheduler_snapshot)
     printf '%s\n' "$jobs" | awk '{print $1}' | grep -Fxq "$JOB_ID" || fail "Current job $JOB_ID is not visible on scheduler; retaining lock."
     if "$valid_owner"; then
         if printf '%s\n' "$jobs" | awk '{print $1}' | grep -Fxq "$old_job"; then

@@ -16,7 +16,7 @@ class Force(unittest.TestCase):
         self.bin.mkdir()
         self.env = dict(os.environ, HOME=str(self.home), T4_CONFIG=str(self.home/'absent'),
                         PATH=f'{self.bin}:/usr/bin:/bin')
-        self.mock('sleep', ':')
+        self.mock('sleep', 'echo "sleep $*" >> "$HOME/events"')
         self.mock('iqstat', '''echo query >> "$HOME/events"
 if [[ ${BAD:-} == yes ]]; then echo error; exit 1; fi
 if [[ ${BAD:-} == malformed ]]; then echo unexpected; exit; fi
@@ -42,7 +42,7 @@ touch "$HOME/deleted"''')
         result = self.run_script('remote/stop-interactive')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.home/'events').read_text().splitlines(),
-                         ['query', 'delete 123 456', 'query'])
+                         ['query', 'delete 123 456', 'sleep 60', 'query'])
 
     def test_empty_queue(self):
         (self.home/'deleted').touch()
@@ -59,10 +59,13 @@ touch "$HOME/deleted"''')
         self.env['DELETE_FAIL'] = 'yes'
         self.assertNotEqual(self.run_script('remote/stop-interactive').returncode, 0)
         self.env.pop('DELETE_FAIL')
+        (self.home/'events').unlink()
         self.env['REMAIN'] = 'yes'
         result = self.run_script('remote/stop-interactive')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('60 seconds', result.stderr)
+        self.assertIn('60 seconds: 123 456', result.stderr)
+        self.assertEqual((self.home/'events').read_text().splitlines(),
+                         ['query', 'delete 123 456', 'sleep 60', 'query'])
 
     def test_direct_failure_prevents_launch(self):
         self.env['SSH_FAIL'] = '9'
