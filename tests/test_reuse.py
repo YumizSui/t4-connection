@@ -68,6 +68,25 @@ echo T4_WSL_REUSED''')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), 'T4_ALLOCATION_EXISTS')
 
+    def test_terminating_interactive_jobs_report_job_state_and_node(self):
+        for queue in ('iqstat', 'qstat'):
+            for status in ('dr', 'dRr', 'dt'):
+                for other in ('iqstat', 'qstat'):
+                    (self.home / f'{other}.rows').write_text('')
+                self.allocation(queue=queue, state=status)
+                r = self.run_script('lib/check-reusable-service.sh')
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip(), 'T4_ALLOCATION_TERMINATING')
+                self.assertIn(f'job 106731 (state {status}, node r4n11)', r.stderr)
+
+    def test_terminating_service_owner_is_not_reused(self):
+        self.endpoint()
+        self.allocation(state='dr', name='env')
+        r = self.run_script('lib/check-reusable-service.sh')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), 'T4_ALLOCATION_TERMINATING')
+        self.assertNotIn('T4_READY', r.stdout)
+
     def test_matching_batch_service_is_reused(self):
         self.allocation(queue='qstat', name='server')
         self.endpoint()

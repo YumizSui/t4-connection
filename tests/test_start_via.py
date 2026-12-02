@@ -148,6 +148,20 @@ esac
         self.assertNotIn('iqrsh', log)
         self.assertFalse((self.home / 'remote-running').exists())
 
+    def test_terminating_allocation_reports_wait_without_launch_or_forward(self):
+        self.env.update(REUSE_RESPONSE='T4_ALLOCATION_TERMINATING', REUSE_EXIT='0')
+        for args in ((), ('--via', 'host'), ('--via', 'host', '--no-forward')):
+            result = self.run_cmd(*args)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('allocation is terminating', result.stdout)
+            self.assertIn('Wait until the job disappears', result.stderr)
+            self.assertNotIn('start the requested services', result.stderr)
+        log = (self.home / 'ssh.log').read_text()
+        self.assertNotIn('host-session.sh', log)
+        self.assertNotIn('iqrsh', log)
+        self.assertFalse((self.home / 'remote-running').exists())
+        self.assertFalse((self.home / 'forward').exists())
+
     def test_reuse_query_failure_and_invalid_response_never_launch(self):
         for response, status in (('', '1'), ('invalid', '0'),
                                  ('T4_READY code-server r3n11 8897 123', '0'),

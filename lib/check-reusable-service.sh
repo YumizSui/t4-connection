@@ -65,4 +65,12 @@ fi
 # not provide an interactive session. Keep pending interactive jobs as well.
 interactive=$(printf '%s\n' "$q" | awk '$4 == "QRLOGIN" || $4 == "QLOGIN" || $4 == "QSH"')
 if ! "$matched" && [[ -z $(printf '%s\n%s\n' "$iq" "$interactive" | awk 'NF {print $1}') ]]; then exit 3; fi
+terminating=$(printf '%s\n%s\n' "$iq" "$interactive" | awk '$2 ~ /d/')
+if [[ -n $terminating ]]; then
+    while read -r job status node _; do
+        printf 'Connection allocation is terminating: job %s (state %s, node %s).\n' "$job" "$status" "$node" >&2
+    done <<< "$terminating"
+    printf 'T4_ALLOCATION_TERMINATING\n'
+    exit 0
+fi
 printf 'T4_ALLOCATION_EXISTS\n'

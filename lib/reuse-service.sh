@@ -9,6 +9,10 @@ case $result in
     0) ;;
     *) fail 'Scheduler reuse check failed; no new job was started.' ;;
 esac
+if [[ $reuse == T4_ALLOCATION_TERMINATING ]]; then
+    stamp 'An existing allocation is terminating; no new job was started.'
+    fail 'Wait until the job disappears from iqstat/qstat before restarting. If deletion remains stuck, contact TSUBAME support with the job ID and node.'
+fi
 if [[ $reuse == T4_ALLOCATION_EXISTS ]]; then
     stamp 'An existing allocation has no matching service ready; no new job was started.'
     if ! "$forward"; then exit 0; fi
