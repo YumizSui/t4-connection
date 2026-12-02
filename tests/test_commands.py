@@ -125,6 +125,45 @@ exec sleep 30''')
         self.assertNotIn('-O', args)
         self.assertFalse((self.home/'browser.log').exists())
 
+    def test_failed_ssh_preserves_private_transport_log(self):
+        self.env['T4_SSH_LOGGING'] = 'true'
+        self.env.pop('T4_DIAGNOSTICS_DIR', None)
+        self.env.pop('XDG_STATE_HOME', None)
+        self.mock('ssh', '''printf '%s\\n' "$@" > "$LOG"
+while [[ $# -gt 0 ]]; do
+    if [[ $1 == -E ]]; then shift; printf 'mock transport failure\\n' > "$1"; fi
+    shift
+done
+exit 255''')
+        default = self.home/'.local/state/t4-connection/diagnostics'
+        xdg = self.home/'xdg state'
+        xdg_diagnostics = xdg/'t4-connection/diagnostics'
+        override = self.home/'custom logs'
+        config = self.home/'diagnostics-config'
+        self.env['T4_CONFIG'] = str(config)
+        for directory in (default, xdg_diagnostics, override):
+            with self.subTest(directory=directory.name):
+                if directory != default:
+                    self.env['XDG_STATE_HOME'] = str(xdg)
+                if directory == override:
+                    config.write_text('T4_DIAGNOSTICS_DIR="$HOME/custom logs"\n')
+                result = self.run_cmd('local/t4-start', '1', 'sshd')
+                self.assertEqual(result.returncode, 255, result.stderr)
+                files = [p for p in directory.glob('ssh.*') if '.network.jsonl' not in p.name]
+                self.assertEqual(len(files), 1)
+                self.assertTrue(files[0].read_text().startswith('mock transport failure\n'))
+                self.assertIn('SSH exit status: 255', files[0].read_text())
+                self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
+                self.assertIn(str(files[0]), result.stderr)
+
+    def test_diagnostics_directory_is_not_created_when_logging_is_disabled(self):
+        directory = self.home/'disabled diagnostics'
+        self.env.update(T4_SSH_LOGGING='false', T4_DIAGNOSTICS_DIR=str(directory))
+        result = self.run_cmd('local/t4-start', '1', 'sshd')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(directory.exists())
+        self.assertNotIn('-E', (self.home/'ssh.log').read_text().splitlines())
+
     def test_browser_opens_only_after_forward_and_http_with_opt_out(self):
         self.mock('ssh', r'''if [[ " $* " == *" -O forward "* ]]; then
     touch "$HOME/forward-ready"

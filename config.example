@@ -5,6 +5,8 @@ T4_LOGIN=tsubame4
 T4_OPEN_BROWSER=true  # code-server HTTP readiness + automatic browser opening
 T4_START_HOURS=20
 T4_START_SERVICE=both  # sshd | code-server | both
+# T4_SSH_LOGGING=true  # diagnostics for new direct launches
+# T4_DIAGNOSTICS_DIR="$HOME/t4-diagnostics"  # overrides the XDG state directory
 # Set only on TSUBAME if code-server is not on PATH:
 # T4_CODE_SERVER=/absolute/path/to/code-server
 # Preferred remote ports; try successive ports if occupied.

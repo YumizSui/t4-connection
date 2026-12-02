@@ -88,8 +88,10 @@ session_log=$session_dir/session.log
 : > "$session_log"
 job_pid=
 log_pid=
+trace_pid=
 cleanup() {
     trap - EXIT INT TERM HUP
+    if [[ -n $trace_pid ]]; then kill "$trace_pid" 2>/dev/null || :; wait "$trace_pid" 2>/dev/null || :; fi
     if [[ -n $job_pid ]]; then kill "$job_pid" 2>/dev/null || :; wait "$job_pid" 2>/dev/null || :; fi
     if [[ -n $log_pid ]]; then kill "$log_pid" 2>/dev/null || :; wait "$log_pid" 2>/dev/null || :; fi
     rm -f "$control" "$session_log"
@@ -99,9 +101,25 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-ssh -S "$control" -o ControlMaster=yes -o ControlPersist=no -o ConnectionAttempts=1 \
+ssh_log_args=()
+ssh_log=
+case ${T4_SSH_LOGGING:-false} in true|false) ;; *) fail 'T4_SSH_LOGGING must be true or false.' ;; esac
+if [[ ${T4_SSH_LOGGING:-false} == true ]]; then
+    diagnostics=${T4_DIAGNOSTICS_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/t4-connection/diagnostics}
+    mkdir -p "$diagnostics"
+    ssh_log=$(mktemp "$diagnostics/ssh.$(date +%Y%m%dT%H%M%S).XXXXXXXX")
+    ssh_log_args=(-E "$ssh_log" -o LogLevel=DEBUG1)
+    printf 'SSH transport log: %s\n' "$ssh_log" >&2
+fi
+ssh "${ssh_log_args[@]}" -S "$control" -o ControlMaster=yes -o ControlPersist=no -o ConnectionAttempts=1 \
     -o ExitOnForwardFailure=yes -tt "$T4_LOGIN" "$remote" <&0 > "$session_log" 2>&1 &
 job_pid=$!
+trace_script=$(dirname "$0")/../lib/trace-connection.py
+if [[ -n $ssh_log && $(uname -s) == Linux ]] && command -v python3 >/dev/null 2>&1; then
+    python3 "$trace_script" --pid "$job_pid" \
+        --ssh-host "$T4_LOGIN" --log "$ssh_log.network.jsonl" >/dev/null 2>&1 &
+    trace_pid=$!
+fi
 tail -n +1 -f "$session_log" &
 log_pid=$!
 forward_attempted=false
@@ -143,4 +161,8 @@ done
 result=0
 wait "$job_pid" || result=$?
 job_pid=
+if [[ -n $ssh_log ]]; then
+    printf '[%s] t4-start SSH exit status: %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$result" >> "$ssh_log"
+    (( result == 0 )) || printf 'SSH exited with status %s; see %s\n' "$result" "$ssh_log" >&2
+fi
 exit "$result"
