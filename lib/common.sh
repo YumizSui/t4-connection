@@ -75,24 +75,52 @@ acquire_service_lock() (
     if mkdir "$lock" 2>/dev/null; then exit 0; fi
     # Subshell variables survive until EXIT traps, including on Bash 3.2.
     recovery=$lock/recovery
-    mkdir "$recovery" 2>/dev/null || fail "Service locked: $lock (recovery busy or inaccessible)."
-    trap 'rmdir "$recovery" 2>/dev/null || :' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
     owner_present=false
     owner=
     if [[ -e $lock/owner || -L $lock/owner ]]; then
         owner_present=true
         owner=$(cat "$lock/owner") || fail "Cannot read lock owner: $lock."
     fi
+    jobs=
+    if ! mkdir "$recovery" 2>/dev/null; then
+        # A killed recovery must not permanently prevent scheduler verification.
+        # Directory markers allow atomic removal without deleting a new owner's
+        # marker when two starters try to reclaim the same abandoned recovery.
+        recovery_markers=("$recovery"/job-*)
+        recovery_marker=${recovery_markers[0]}
+        recovery_job=${recovery_marker##*/job-}
+        jobs=$(recovery_scheduler_snapshot)
+        printf '%s\n' "$jobs" | awk '{print $1}' | grep -Fxq "$JOB_ID" || fail 'Current job is not visible; retaining recovery lock.'
+        if [[ ${#recovery_markers[@]} == 1 && -d $recovery_marker && ! -L $recovery_marker && $recovery_job =~ ^[0-9]+$ ]]; then
+            if printf '%s\n' "$jobs" | awk '{print $1}' | grep -Fxq "$recovery_job"; then
+                fail "Service locked: $lock (recovery busy; job $recovery_job)."
+            fi
+            rmdir "$recovery_marker" || fail "Service locked: $lock (recovery changed)."
+        else
+            # Legacy recovery directories have no owner. Avoid the brief gap
+            # between mkdir and marker creation, and any other live allocation.
+            other_recoveries=$(printf '%s\n' "$jobs" | awk -v current="$JOB_ID" '
+                NF && $1 != current && $2 != "qw" && $2 != "hqw" && $2 != "Eqw" {print $1}')
+            [[ -z $other_recoveries && -d $recovery && ! -L $recovery && -n $(find "$recovery" -prune -mmin +1 -print) ]] || fail "Service locked: $lock (recovery busy or inaccessible)."
+        fi
+        rmdir "$recovery" 2>/dev/null || fail "Service locked: $lock (recovery changed or inaccessible)."
+        mkdir "$recovery" 2>/dev/null || fail "Service locked: $lock (another recovery started)."
+        printf 'Removed abandoned %s recovery lock.\n' "$service" >&2
+    fi
+    mkdir "$recovery/job-$JOB_ID" || fail "Cannot record recovery owner: $lock."
+    trap 'rmdir "$recovery/job-$JOB_ID" "$recovery" 2>/dev/null || :' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
     valid_owner=false
     read -r old_node old_job old_pid extra <<< "$owner"
     if [[ $owner != *$'\n'* && $old_node =~ ^r[0-9]+n[0-9]+$ && $old_job =~ ^[0-9]+$ && $old_pid =~ ^[0-9]+$ && -z $extra ]]; then
         valid_owner=true
         [[ $old_job != "$JOB_ID" ]] || fail "Service locked: $lock (current job $old_job)."
     fi
-    jobs=$(recovery_scheduler_snapshot)
+    if [[ -z $jobs ]]; then
+        jobs=$(recovery_scheduler_snapshot)
+    fi
     printf '%s\n' "$jobs" | awk '{print $1}' | grep -Fxq "$JOB_ID" || fail "Current job $JOB_ID is not visible on scheduler; retaining lock."
     if "$valid_owner"; then
         if printf '%s\n' "$jobs" | awk '{print $1}' | grep -Fxq "$old_job"; then
@@ -118,7 +146,7 @@ acquire_service_lock() (
     mv "$lock" "$archive/lock"
     recovery=$archive/lock/recovery
     rm -f "$archive/endpoint" "$archive/lock/owner" "$archive/lock/endpoint"
-    rmdir "$recovery" "$archive/lock" "$archive"
+    rmdir "$recovery/job-$JOB_ID" "$recovery" "$archive/lock" "$archive"
     printf 'Removed stale %s lock (%s).\n' "$service" "$reason" >&2
     mkdir "$lock" 2>/dev/null || fail "Service locked: $lock (another starter acquired it)."
 )
